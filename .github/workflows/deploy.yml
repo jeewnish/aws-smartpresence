@@ -1,0 +1,88 @@
+###############################################################################
+# GitHub Actions: CI/CD for SmartPresence
+#
+# Workflow:
+#   1. Build Spring Boot JAR (Maven)
+#   2. Build Docker image
+#   3. Push image to ECR with :latest and :<sha> tags
+#   4. Force-redeploy ECS service (picks up new image)
+#
+# Required GitHub Secrets:
+#   AWS_ACCESS_KEY_ID         – IAM access key (CI/CD role)
+#   AWS_SECRET_ACCESS_KEY     – IAM secret key
+#   AWS_REGION                – e.g. ap-southeast-1
+#   ECR_REPOSITORY_URL        – from `terraform output ecr_repository_url`
+#   ECS_CLUSTER_NAME          – from `terraform output ecs_cluster_name`
+#   ECS_SERVICE_NAME          – e.g. smartpresence-prod-service
+###############################################################################
+
+name: Deploy SmartPresence API
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    name: Build → ECR → ECS
+    runs-on: ubuntu-latest
+
+    steps:
+      # ── 1. Checkout ────────────────────────────────────────────────────────
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── 2. Java 21 + Maven cache ───────────────────────────────────────────
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: "temurin"
+          cache: maven
+
+      # ── 3. Build Spring Boot JAR ───────────────────────────────────────────
+      - name: Build JAR (skip tests for speed)
+        run: mvn --batch-mode package -DskipTests
+        working-directory: backend
+
+      # ── 4. Configure AWS credentials ───────────────────────────────────────
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ secrets.AWS_REGION }}
+
+      # ── 5. Log in to ECR ───────────────────────────────────────────────────
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ── 6. Build & push Docker image ───────────────────────────────────────
+      - name: Build and push Docker image
+        env:
+          ECR_URL: ${{ secrets.ECR_REPOSITORY_URL }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          docker build -t $ECR_URL:latest -t $ECR_URL:$IMAGE_TAG -f backend/Dockerfile backend
+          docker push $ECR_URL:latest
+          docker push $ECR_URL:$IMAGE_TAG
+        working-directory: .
+
+      # ── 7. Force ECS re-deploy ─────────────────────────────────────────────
+      - name: Deploy to ECS
+        run: |
+          aws ecs update-service \
+            --cluster  ${{ secrets.ECS_CLUSTER_NAME }} \
+            --service  ${{ secrets.ECS_SERVICE_NAME }} \
+            --force-new-deployment \
+            --region   ${{ secrets.AWS_REGION }}
+
+      # ── 8. Wait for service stability ──────────────────────────────────────
+      - name: Wait for ECS service to stabilize
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ secrets.ECS_CLUSTER_NAME }} \
+            --services ${{ secrets.ECS_SERVICE_NAME }} \
+            --region  ${{ secrets.AWS_REGION }}

@@ -1,0 +1,16 @@
+# Terraform state & sensitive files
+**/.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfstate.lock.info
+.terraform.lock.hcl
+terraform.tfvars     
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# OS noise
+.DS_Store
+Thumbs.db
